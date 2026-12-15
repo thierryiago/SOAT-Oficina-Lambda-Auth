@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+.tools/
+.nuget/
+artifacts/
+TestResults/
+.env
+*.user
+.vs/
+.idea/

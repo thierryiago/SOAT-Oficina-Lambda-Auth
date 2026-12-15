@@ -1,0 +1,9 @@
+.git
+.tools
+.nuget
+**/bin
+**/obj
+artifacts
+TestResults
+.env
+.idea

@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Oficina.Auth.Lambda/Oficina.Auth.Lambda.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Oficina.Auth.Tests/Oficina.Auth.Tests.csproj" />
+  </Folder>
+</Solution>
