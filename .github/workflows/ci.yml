@@ -1,0 +1,21 @@
+name: Build, test and image
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build Oficina.Auth.slnx -c Release
+      - run: dotnet test Oficina.Auth.slnx -c Release --no-build --logger trx
+      # Só valida a imagem. A publicação no ECR entra no CD (LAMBDA-6).
+      - run: >-
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --target runtime
+          --build-arg VERSION=${{ github.sha }} --build-arg VCS_REF=${{ github.sha }}
+          -t oficina-auth:ci .

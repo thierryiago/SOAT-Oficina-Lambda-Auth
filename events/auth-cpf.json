@@ -1,0 +1,7 @@
+{
+  "httpMethod": "POST",
+  "path": "/auth/cpf",
+  "headers": { "content-type": "application/json" },
+  "body": "{\"cpf\":\"529.982.247-25\"}",
+  "isBase64Encoded": false
+}

@@ -1,0 +1,16 @@
+name: oficina-auth
+services:
+  lambda-rie:
+    build:
+      context: .
+      target: runtime
+    platform: linux/amd64
+    profiles: [rie]
+    ports:
+      - "127.0.0.1:${RIE_PORT:-9000}:8080"
+
+  tests:
+    build:
+      context: .
+      target: test
+    profiles: [test]
