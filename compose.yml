@@ -6,11 +6,58 @@ services:
       target: runtime
     platform: linux/amd64
     profiles: [rie]
+    environment:
+      DB_CONNECTION_STRING_PARAMETER: /oficina/db/connection-string
+      AWS_ENDPOINT_URL: http://ssm:4566
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
     ports:
       - "127.0.0.1:${RIE_PORT:-9000}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ssm:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: [rie]
+    environment:
+      POSTGRES_DB: oficina
+      POSTGRES_USER: oficina
+      POSTGRES_PASSWORD: local-only
+    volumes:
+      - ./infra/local/seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U oficina -d oficina"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Só o SSM, que não exige LOCALSTACK_AUTH_TOKEN nesta versão.
+  ssm:
+    image: localstack/localstack:4.14.0
+    profiles: [rie]
+    environment:
+      SERVICES: ssm
+    volumes:
+      - ./infra/local/put_parameter.py:/etc/localstack/init/ready.d/put_parameter.py:ro
+    healthcheck:
+      test: [CMD-SHELL, "awslocal ssm get-parameter --region us-east-1 --name /oficina/db/connection-string"]
+      interval: 3s
+      timeout: 10s
+      retries: 30
 
   tests:
     build:
       context: .
       target: test
     profiles: [test]
+    # O Testcontainers usa o Docker do host para subir o PostgreSQL dos testes.
+    environment:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

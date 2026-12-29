@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Oficina.Auth.Application/Oficina.Auth.Application.csproj" />
+    <Project Path="src/Oficina.Auth.Domain/Oficina.Auth.Domain.csproj" />
+    <Project Path="src/Oficina.Auth.Infrastructure/Oficina.Auth.Infrastructure.csproj" />
     <Project Path="src/Oficina.Auth.Lambda/Oficina.Auth.Lambda.csproj" />
   </Folder>
   <Folder Name="/tests/">

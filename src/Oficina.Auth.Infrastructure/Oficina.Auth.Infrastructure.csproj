@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Oficina.Auth.Application/Oficina.Auth.Application.csproj" />
+    <PackageReference Include="AWSSDK.SimpleSystemsManagement" Version="4.1.100" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
+  </ItemGroup>
+</Project>
