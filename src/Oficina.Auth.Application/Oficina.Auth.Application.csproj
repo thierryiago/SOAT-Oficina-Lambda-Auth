@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Oficina.Auth.Domain/Oficina.Auth.Domain.csproj" />
+  </ItemGroup>
+</Project>
