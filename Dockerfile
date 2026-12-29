@@ -7,7 +7,6 @@ WORKDIR /source
 COPY global.json Directory.Build.props Oficina.Auth.slnx ./
 COPY src/ src/
 COPY tests/ tests/
-COPY infra/local/seed.sql infra/local/
 RUN dotnet restore Oficina.Auth.slnx
 
 FROM build AS test

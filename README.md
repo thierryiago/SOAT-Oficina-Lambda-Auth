@@ -22,7 +22,7 @@ src/Oficina.Auth.Infrastructure/  PostgreSQL e SSM
 src/Oficina.Auth.Application/     caso de uso e contrato do repositório
 src/Oficina.Auth.Domain/          validação do CPF
 tests/Oficina.Auth.Tests/         testes unitários e de integração
-infra/local/                      dados fictícios e parâmetro do SSM para execução local
+infra/local.example/              modelo do ambiente local (copiado para infra/local/, fora do Git)
 events/auth-cpf.json              evento de exemplo para invocação local
 scripts/                          publicação da imagem no ECR (PowerShell e sh)
 Dockerfile                        estágios de build, teste, publicação e imagem do Lambda
@@ -137,6 +137,12 @@ O build usa `--provenance=false` e `--sbom=false` porque o Lambda só aceita o m
 ## Execução local com o RIE
 
 A imagem `public.ecr.aws/lambda/dotnet:10` já inclui o RIE, que simula a API de invocação do Lambda. O perfil `rie` sobe também um PostgreSQL com clientes fictícios e um LocalStack só com o SSM. Não é preciso ter conta na AWS nem token do LocalStack.
+
+Os dados desse ambiente ficam em `infra/local/`, que não é versionada. Na primeira execução, copie o modelo (no Linux ou macOS, `cp -r infra/local.example infra/local`):
+
+```powershell
+Copy-Item -Recurse infra/local.example infra/local
+```
 
 ```powershell
 docker compose --profile rie up -d --build --wait

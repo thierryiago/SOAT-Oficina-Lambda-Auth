@@ -8,3 +8,6 @@ TestResults/
 *.user
 .vs/
 .idea/
+
+# Ambiente de testes local (banco fictício e parâmetro do SSM): não versionar.
+infra/local/
