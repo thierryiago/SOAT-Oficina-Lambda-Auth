@@ -86,7 +86,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public Task DisposeAsync() => _container.DisposeAsync().AsTask();
 
-    internal StubConnectionStringProvider ConnectionStrings(string applicationName = "auth-tests") =>
+    internal StubSecretSource ConnectionStrings(string applicationName = "auth-tests") =>
         new(new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { ApplicationName = applicationName }.ConnectionString);
 
     internal async Task<long> CountConnectionsAsync(string applicationName)
@@ -102,19 +102,5 @@ public sealed class PostgresFixture : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(_container.GetConnectionString());
         await using var command = source.CreateCommand(sql);
         await command.ExecuteNonQueryAsync();
-    }
-}
-
-internal sealed class StubConnectionStringProvider(string value) : IConnectionStringProvider
-{
-    public int Calls { get; private set; }
-    public bool FailNext { get; set; }
-
-    public Task<string> GetAsync(CancellationToken cancellationToken)
-    {
-        Calls++;
-        if (!FailNext) return Task.FromResult(value);
-        FailNext = false;
-        return Task.FromException<string>(new TimeoutException());
     }
 }

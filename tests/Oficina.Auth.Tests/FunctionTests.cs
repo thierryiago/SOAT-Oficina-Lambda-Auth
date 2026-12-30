@@ -4,6 +4,7 @@ using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
 using Amazon.Lambda.Serialization.SystemTextJson;
 using Oficina.Auth.Application;
+using Oficina.Auth.Infrastructure;
 using Oficina.Auth.Lambda;
 
 namespace Oficina.Auth.Tests;
@@ -24,28 +25,113 @@ public sealed class FunctionTests
     public async Task Bad_input_returns_400_without_database(string? body)
     {
         var repository = new StubCustomerRepository();
-        var response = await Handler(repository).FunctionHandler(Request(body), new TestContext());
+        var key = new StubSecretSource(TestJwt.Key);
+        var response = await Handler(repository, key).FunctionHandler(Request(body), new TestContext());
         Assert.Equal(400, response.StatusCode);
         Assert.Equal(0, repository.Calls);
+        Assert.Equal(0, key.Calls);
     }
 
     [Theory]
     [InlineData(null, 401, "Não foi possível autenticar.")]
     [InlineData(false, 403, "Acesso não permitido.")]
-    [InlineData(true, 200, null)]
-    public async Task Maps_business_result_to_http(bool? active, int expected, string? message)
+    public async Task Maps_rejection_to_http_without_reading_the_signing_key(bool? active, int expected, string message)
+    {
+        var repository = new StubCustomerRepository(active.HasValue ? new(Guid.NewGuid(), active.Value) : null);
+        var key = new StubSecretSource(TestJwt.Key);
+        var response = await Handler(repository, key).FunctionHandler(Request(), new TestContext());
+        Assert.Equal(expected, response.StatusCode);
+        AssertJsonHeaders(response);
+        using var json = JsonDocument.Parse(response.Body);
+        Assert.Equal(message, json.RootElement.GetProperty("message").GetString());
+        Assert.DoesNotContain("52998224725", response.Body);
+        Assert.Equal(0, key.Calls);
+    }
+
+    [Fact]
+    public async Task Active_customer_receives_the_api_access_token_contract()
     {
         var id = Guid.NewGuid();
-        var repository = new StubCustomerRepository(active.HasValue ? new(id, active.Value) : null);
-        var response = await Handler(repository).FunctionHandler(Request(), new TestContext());
-        Assert.Equal(expected, response.StatusCode);
+        var context = new TestContext();
+        var response = await Handler(new StubCustomerRepository(new(id, true)), time: TimeProvider.System)
+            .FunctionHandler(Request(), context);
+
+        Assert.Equal(200, response.StatusCode);
+        AssertJsonHeaders(response);
+        using var json = JsonDocument.Parse(response.Body);
+        // Mesmo JSON do AccessTokenResponse da API: accessToken, tokenType e expiresAt (ISO 8601 com offset).
+        Assert.Equal(["accessToken", "tokenType", "expiresAt"], json.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("Bearer", json.RootElement.GetProperty("tokenType").GetString());
+        var expiresAt = json.RootElement.GetProperty("expiresAt");
+        Assert.EndsWith("+00:00", expiresAt.GetString());
+        var accessToken = json.RootElement.GetProperty("accessToken").GetString()!;
+        var validation = await TestJwt.ValidateLikeApiAsync(accessToken);
+        Assert.True(validation.IsValid, validation.Exception?.Message);
+        Assert.Equal(id.ToString(), validation.ClaimsIdentity.FindFirst("sub")!.Value);
+        Assert.Equal(validation.SecurityToken.ValidTo, expiresAt.GetDateTimeOffset().UtcDateTime);
+        // Sucesso não gera log; o token e a chave nunca aparecem.
+        Assert.DoesNotContain(accessToken, context.Log.Text);
+        Assert.DoesNotContain(TestJwt.Key, context.Log.Text + response.Body);
+    }
+
+    [Fact]
+    public async Task Invalid_signing_key_returns_500_without_exposing_it()
+    {
+        const string key = "curta-local-only";
+        var context = new TestContext();
+        var response = await Handler(new StubCustomerRepository(new(Guid.NewGuid(), true)), new StubSecretSource(key))
+            .FunctionHandler(Request(), context);
+        Assert.Equal(500, response.StatusCode);
+        Assert.Contains("JWT_SIGNING_KEY_PARAMETER", context.Log.Text);
+        Assert.DoesNotContain(key, context.Log.Text + response.Body);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("trinta")]
+    public async Task Invalid_expiration_returns_500_and_logs_the_variable(string minutes)
+    {
+        Environment.SetEnvironmentVariable("DB_CONNECTION_STRING_PARAMETER", "/oficina/db/connection-string");
+        Environment.SetEnvironmentVariable("JWT_SIGNING_KEY_PARAMETER", "/oficina/jwt/signing-key");
+        Environment.SetEnvironmentVariable("JWT_EXPIRATION_MINUTES", minutes);
+        try
+        {
+            var context = new TestContext();
+            var response = await new Function().FunctionHandler(Request(), context);
+            Assert.Equal(500, response.StatusCode);
+            Assert.Contains("ErrorCode=JWT_EXPIRATION_MINUTES", context.Log.Text);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DB_CONNECTION_STRING_PARAMETER", null);
+            Environment.SetEnvironmentVariable("JWT_SIGNING_KEY_PARAMETER", null);
+            Environment.SetEnvironmentVariable("JWT_EXPIRATION_MINUTES", null);
+        }
+    }
+
+    [Fact]
+    public async Task Missing_signing_key_parameter_returns_500_and_logs_the_variable()
+    {
+        Environment.SetEnvironmentVariable("DB_CONNECTION_STRING_PARAMETER", "/oficina/db/connection-string");
+        try
+        {
+            var context = new TestContext();
+            var response = await new Function().FunctionHandler(Request(), context);
+            Assert.Equal(500, response.StatusCode);
+            Assert.Contains("ErrorCode=JWT_SIGNING_KEY_PARAMETER", context.Log.Text);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DB_CONNECTION_STRING_PARAMETER", null);
+        }
+    }
+
+    private static void AssertJsonHeaders(APIGatewayProxyResponse response)
+    {
         Assert.Equal("no-store", response.Headers["Cache-Control"]);
         Assert.Equal("application/json; charset=utf-8", response.Headers["Content-Type"]);
         Assert.False(response.IsBase64Encoded);
-        using var json = JsonDocument.Parse(response.Body);
-        if (message is null) Assert.Equal(id, json.RootElement.GetProperty("customerId").GetGuid());
-        else Assert.Equal(message, json.RootElement.GetProperty("message").GetString());
-        Assert.DoesNotContain("52998224725", response.Body);
     }
 
     [Fact]
@@ -122,6 +208,17 @@ public sealed class FunctionTests
     }
 
     [Fact]
+    public async Task Signing_key_unavailable_returns_503_and_is_retried()
+    {
+        var key = new StubSecretSource(TestJwt.Key) { FailNext = true };
+        var handler = Handler(new StubCustomerRepository(new(Guid.NewGuid(), true)), key);
+        Assert.Equal(503, (await handler.FunctionHandler(Request(), new TestContext())).StatusCode);
+        Assert.Equal(200, (await handler.FunctionHandler(Request(), new TestContext())).StatusCode);
+        Assert.Equal(200, (await handler.FunctionHandler(Request(), new TestContext())).StatusCode);
+        Assert.Equal(2, key.Calls);
+    }
+
+    [Fact]
     public async Task Missing_parameter_name_returns_500_and_logs_the_variable()
     {
         Assert.Null(Environment.GetEnvironmentVariable("DB_CONNECTION_STRING_PARAMETER"));
@@ -154,7 +251,8 @@ public sealed class FunctionTests
         Assert.Equal(0, repository.Calls);
     }
 
-    private static Function Handler(StubCustomerRepository repository) => new(new AuthenticateCustomer(repository));
+    private static Function Handler(StubCustomerRepository repository, StubSecretSource? key = null, TimeProvider? time = null) =>
+        new(new AuthenticateCustomer(repository, TestJwt.Issuer(key, time)));
     private static APIGatewayProxyRequest Request(string? body = "{\"cpf\":\"529.982.247-25\"}") =>
         new() { Path = "/auth/cpf", HttpMethod = "POST", Body = body! };
 }
