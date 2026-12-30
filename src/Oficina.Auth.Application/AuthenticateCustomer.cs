@@ -4,9 +4,9 @@ namespace Oficina.Auth.Application;
 
 public enum AuthenticationStatus { InvalidCpf, Unauthorized, Inactive, Authenticated }
 
-public sealed record AuthenticationResult(AuthenticationStatus Status, Guid? CustomerId = null);
+public sealed record AuthenticationResult(AuthenticationStatus Status, AccessToken? Token = null);
 
-public sealed class AuthenticateCustomer(ICustomerRepository customers)
+public sealed class AuthenticateCustomer(ICustomerRepository customers, IAccessTokenIssuer tokens)
 {
     public async Task<AuthenticationResult> ExecuteAsync(string? value, CancellationToken cancellationToken = default)
     {
@@ -16,6 +16,7 @@ public sealed class AuthenticateCustomer(ICustomerRepository customers)
         if (customer is null) return new(AuthenticationStatus.Unauthorized);
         if (!customer.IsActive) return new(AuthenticationStatus.Inactive);
 
-        return new(AuthenticationStatus.Authenticated, customer.Id);
+        // Só aqui a chave de assinatura é necessária: 400, 401 e 403 não a leem do SSM.
+        return new(AuthenticationStatus.Authenticated, await tokens.IssueAsync(customer.Id, cancellationToken));
     }
 }

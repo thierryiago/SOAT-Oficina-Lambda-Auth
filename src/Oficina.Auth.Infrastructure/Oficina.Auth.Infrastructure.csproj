@@ -3,5 +3,9 @@
     <ProjectReference Include="../Oficina.Auth.Application/Oficina.Auth.Application.csproj" />
     <PackageReference Include="AWSSDK.SimpleSystemsManagement" Version="4.1.100" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
+    <!-- Mesma versão que o JwtBearer 10.0.10 resolve na API. -->
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.2" />
+    <!-- Dependência dele; 10.0.2 tem vulnerabilidade de DoS (GHSA-jhxf-6qff-p2jg), corrigida na 10.0.16. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 </Project>

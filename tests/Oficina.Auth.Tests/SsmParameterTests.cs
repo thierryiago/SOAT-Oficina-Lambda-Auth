@@ -5,7 +5,7 @@ using Oficina.Auth.Infrastructure;
 
 namespace Oficina.Auth.Tests;
 
-public sealed class SsmConnectionStringProviderTests
+public sealed class SsmParameterTests
 {
     [Fact]
     public async Task Reads_the_named_parameter_with_decryption()
@@ -13,7 +13,7 @@ public sealed class SsmConnectionStringProviderTests
         using var ssm = new StubSsm();
         using var cancellation = new CancellationTokenSource();
 
-        var value = await new SsmConnectionStringProvider(ssm, "/oficina/db/connection-string").GetAsync(cancellation.Token);
+        var value = await new SsmParameter(ssm, "/oficina/db/connection-string").GetAsync(cancellation.Token);
 
         Assert.Equal("Host=db", value);
         Assert.Equal("/oficina/db/connection-string", ssm.Request!.Name);

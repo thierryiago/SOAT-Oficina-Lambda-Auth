@@ -8,6 +8,7 @@ services:
     profiles: [rie]
     environment:
       DB_CONNECTION_STRING_PARAMETER: /oficina/db/connection-string
+      JWT_SIGNING_KEY_PARAMETER: /oficina/jwt/signing-key
       AWS_ENDPOINT_URL: http://ssm:4566
       AWS_REGION: us-east-1
       AWS_ACCESS_KEY_ID: test
@@ -44,7 +45,7 @@ services:
     volumes:
       - ./infra/local/put_parameter.py:/etc/localstack/init/ready.d/put_parameter.py:ro
     healthcheck:
-      test: [CMD-SHELL, "awslocal ssm get-parameter --region us-east-1 --name /oficina/db/connection-string"]
+      test: [CMD-SHELL, "awslocal ssm get-parameter --region us-east-1 --name /oficina/jwt/signing-key"]
       interval: 3s
       timeout: 10s
       retries: 30

@@ -84,7 +84,11 @@ try {
     Write-Output "Image URI: $repositoryUri@$digest"
 }
 finally {
-    foreach ($name in $awsVariables) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    # Remove-Item em vez de SetEnvironmentVariable: no PowerShell 7, $null vira "" e a variável ficaria vazia.
+    foreach ($name in $awsVariables) {
+        if ($null -eq $previous[$name]) { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item "env:$name" $previous[$name] }
+    }
     Remove-Item $metadata -ErrorAction SilentlyContinue
     Pop-Location
 }

@@ -18,11 +18,17 @@ namespace Oficina.Auth.Lambda;
 public sealed class Function
 {
     private const string ConnectionStringParameterVariable = "DB_CONNECTION_STRING_PARAMETER";
+    private const string SigningKeyParameterVariable = "JWT_SIGNING_KEY_PARAMETER";
+    private const string IssuerVariable = "JWT_ISSUER";
+    private const string AudienceVariable = "JWT_AUDIENCE";
+    private const string ExpirationVariable = "JWT_EXPIRATION_MINUTES";
     private const int MaxBodyLength = 4096;
     private static readonly TimeSpan ResponseReserve = TimeSpan.FromMilliseconds(500);
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    // camelCase, como o AccessTokenResponse serializado pelo ASP.NET na API.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    // Estático: o cliente do SSM e o pool do banco são reaproveitados entre invocações do mesmo ambiente.
+    // Estático: o cliente do SSM, o pool do banco e a chave do JWT são reaproveitados entre invocações do mesmo ambiente.
     // PublicationOnly não guarda exceções, então uma falha na criação é tentada de novo.
     private static readonly Lazy<AuthenticateCustomer> SharedUseCase = new(CreateUseCase, LazyThreadSafetyMode.PublicationOnly);
     private readonly Func<AuthenticateCustomer> _useCase;
@@ -55,14 +61,14 @@ public sealed class Function
                 AuthenticationStatus.InvalidCpf => Error(400, "CPF inválido."),
                 AuthenticationStatus.Unauthorized => Error(401, "Não foi possível autenticar."),
                 AuthenticationStatus.Inactive => Error(403, "Acesso não permitido."),
-                // TODO(LAMBDA-3): devolver o JWT no lugar do identificador do cliente.
-                AuthenticationStatus.Authenticated => Response(200, new { customerId = result.CustomerId }),
+                AuthenticationStatus.Authenticated when result.Token is { } token =>
+                    Response(200, new AccessTokenResponse(token.Value, "Bearer", token.ExpiresAt)),
                 _ => Error(500, "Erro interno.")
             };
         }
         catch (Exception exception)
         {
-            // Nunca registrar o corpo, o CPF, a connection string ou a mensagem da exceção.
+            // Nunca registrar o corpo, o CPF, a connection string, a chave, o token ou a mensagem da exceção.
             context.Logger.LogLine($"Authentication failed. RequestId={context.AwsRequestId}; ErrorType={exception.GetType().Name}; ErrorCode={ErrorCode(exception)}");
             return exception is NpgsqlException or AmazonClientException or AmazonServiceException or OperationCanceledException or TimeoutException
                 ? Error(503, "Serviço temporariamente indisponível.")
@@ -90,18 +96,37 @@ public sealed class Function
 
     private static AuthenticateCustomer CreateUseCase()
     {
-        var parameterName = Environment.GetEnvironmentVariable(ConnectionStringParameterVariable);
-        if (string.IsNullOrWhiteSpace(parameterName)) throw new MissingConfigurationException(ConnectionStringParameterVariable);
+        var connectionStringParameter = Required(ConnectionStringParameterVariable);
+        var signingKeyParameter = Required(SigningKeyParameterVariable);
+        var settings = new JwtSettings(
+            Optional(IssuerVariable) ?? JwtSettings.DefaultIssuer,
+            Optional(AudienceVariable) ?? JwtSettings.DefaultAudience,
+            ExpirationMinutes());
 
         // Sem endpoint nem credenciais no código: o SDK usa a cadeia padrão e respeita AWS_ENDPOINT_URL (LocalStack).
         var ssm = new AmazonSimpleSystemsManagementClient();
-        return new AuthenticateCustomer(new PostgresCustomerRepository(new SsmConnectionStringProvider(ssm, parameterName)));
+        return new AuthenticateCustomer(
+            new PostgresCustomerRepository(new SsmParameter(ssm, connectionStringParameter)),
+            new JwtAccessTokenIssuer(new SsmParameter(ssm, signingKeyParameter), settings, TimeProvider.System));
     }
+
+    private static string? Optional(string variable) =>
+        Environment.GetEnvironmentVariable(variable) is { } value && !string.IsNullOrWhiteSpace(value) ? value.Trim() : null;
+
+    private static string Required(string variable) => Optional(variable) ?? throw new ConfigurationException(variable);
+
+    private static int ExpirationMinutes() => Optional(ExpirationVariable) switch
+    {
+        null => JwtSettings.DefaultExpirationMinutes,
+        var value when int.TryParse(value, out var minutes) && minutes >= 1 => minutes,
+        _ => throw new ConfigurationException(ExpirationVariable)
+    };
 
     // Só códigos, que não carregam dados da requisição nem credenciais.
     private static string ErrorCode(Exception exception) => exception switch
     {
-        MissingConfigurationException missing => missing.Variable,
+        ConfigurationException configuration => configuration.Variable,
+        InvalidSigningKeyException => SigningKeyParameterVariable,
         AmazonServiceException aws => aws.ErrorCode ?? "-",
         PostgresException postgres => postgres.SqlState,
         _ => "-"
@@ -112,7 +137,7 @@ public sealed class Function
     private static APIGatewayProxyResponse Response(int status, object body) => new()
     {
         StatusCode = status,
-        Body = JsonSerializer.Serialize(body),
+        Body = JsonSerializer.Serialize(body, Json),
         IsBase64Encoded = false,
         Headers = new Dictionary<string, string>
         {
@@ -124,7 +149,10 @@ public sealed class Function
 
     private sealed record CpfRequest([property: JsonPropertyName("cpf")] string? Cpf);
 
-    private sealed class MissingConfigurationException(string variable) : Exception($"{variable} is required.")
+    private sealed record AccessTokenResponse(string AccessToken, string TokenType, DateTimeOffset ExpiresAt);
+
+    // Variável ausente ou com valor inválido.
+    private sealed class ConfigurationException(string variable) : Exception($"{variable} is missing or invalid.")
     {
         public string Variable { get; } = variable;
     }

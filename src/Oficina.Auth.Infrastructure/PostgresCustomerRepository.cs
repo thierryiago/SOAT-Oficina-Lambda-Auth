@@ -4,7 +4,7 @@ using Oficina.Auth.Application;
 
 namespace Oficina.Auth.Infrastructure;
 
-public sealed class PostgresCustomerRepository(IConnectionStringProvider connectionStrings) : ICustomerRepository, IAsyncDisposable
+public sealed class PostgresCustomerRepository(ISecretSource connectionString) : ICustomerRepository, IAsyncDisposable
 {
     // Guardado só em caso de sucesso: uma falha no SSM não inutiliza o ambiente de execução.
     // Dispensa lock porque cada ambiente do Lambda atende uma invocação por vez.
@@ -12,7 +12,7 @@ public sealed class PostgresCustomerRepository(IConnectionStringProvider connect
 
     public async Task<CustomerAuthentication?> FindByDocumentAsync(string document, CancellationToken cancellationToken)
     {
-        _dataSource ??= CreateDataSource(await connectionStrings.GetAsync(cancellationToken));
+        _dataSource ??= CreateDataSource(await connectionString.GetAsync(cancellationToken));
 
         // Sem filtro por IsActive: o caso de uso diferencia cliente inativo de inexistente.
         // "Document" tem índice único na aplicação, então há no máximo uma linha.
