@@ -2,12 +2,15 @@
 # A Lambda emite o token com essa chave e a API valida com a mesma (Jwt__SigningKey).
 # Uso: ./scripts/ensure-signing-key.ps1 -CloudProvider localstack|aws
 # Para adotar uma chave que a API já usa, defina $env:JWT_SIGNING_KEY antes de rodar.
+# Se o parâmetro já existe com outro valor, o script falha; -Overwrite substitui.
 # Nenhum valor é impresso.
 param(
     [string]$CloudProvider = $(if ($env:CLOUD_PROVIDER) { $env:CLOUD_PROVIDER } else { 'localstack' }),
     [string]$AwsRegion = $(if ($env:AWS_REGION) { $env:AWS_REGION } else { 'us-east-1' }),
     [string]$ParameterName = $(if ($env:JWT_SIGNING_KEY_PARAMETER) { $env:JWT_SIGNING_KEY_PARAMETER } else { '/oficina/jwt/signing-key' }),
-    [string]$LocalstackEndpoint = $(if ($env:LOCALSTACK_ENDPOINT) { $env:LOCALSTACK_ENDPOINT } else { 'http://localhost:4566' })
+    [string]$LocalstackEndpoint = $(if ($env:LOCALSTACK_ENDPOINT) { $env:LOCALSTACK_ENDPOINT } else { 'http://localhost:4566' }),
+    # Substitui um parâmetro que já existe com valor diferente de JWT_SIGNING_KEY.
+    [switch]$Overwrite
 )
 $ErrorActionPreference = 'Stop'
 $minimumBytes = 32
@@ -19,6 +22,8 @@ $awsVariables = 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_PAGER', 'AWS_PROFILE', 
 $previous = @{}
 foreach ($name in $awsVariables) { $previous[$name] = [Environment]::GetEnvironmentVariable($name) }
 $valueFile = $null
+$current = $null
+$key = $null
 try {
     $env:AWS_REGION = $AwsRegion
     $env:AWS_DEFAULT_REGION = $AwsRegion
@@ -44,15 +49,28 @@ try {
 
     $version = aws @endpoint ssm describe-parameters --parameter-filters "Key=Name,Values=$ParameterName" --query 'Parameters[0].Version' --output text
     if ($LASTEXITCODE -ne 0) { throw 'Não foi possível consultar o SSM.' }
+    $overwriteFlag = @()
     if ($version -and $version -ne 'None') {
-        # Já existe: não troca, para não invalidar os tokens nem desalinhar a API. Só confere o tamanho.
         $current = aws @endpoint ssm get-parameter --name $ParameterName --with-decryption --query Parameter.Value --output text
         if ($LASTEXITCODE -ne 0) { throw "Não foi possível ler $ParameterName." }
-        if ([Text.Encoding]::UTF8.GetByteCount($current) -lt $minimumBytes) {
-            throw "$ParameterName existe, mas tem menos de $minimumBytes bytes. Troque o valor com cuidado: a API precisa da mesma chave."
+        if (-not $env:JWT_SIGNING_KEY) {
+            # Sem chave informada: não troca, para não invalidar os tokens nem desalinhar a API. Só confere o tamanho.
+            if ([Text.Encoding]::UTF8.GetByteCount($current) -lt $minimumBytes) {
+                throw "$ParameterName existe, mas tem menos de $minimumBytes bytes. Troque o valor com cuidado: a API precisa da mesma chave."
+            }
+            Write-Output "A chave já existe (versão $version). JWT_SIGNING_KEY não foi informada, então nada foi alterado."
+            return
         }
-        Write-Output "A chave já existe (versão $version) e não foi alterada."
-        return
+        if ($current -ceq $env:JWT_SIGNING_KEY) {
+            Write-Output "A chave do SSM já é a informada (versão $version); nada alterado."
+            return
+        }
+        if (-not $Overwrite) {
+            throw ("JWT_SIGNING_KEY é diferente da chave em $ParameterName (versão $version), que não foi alterada. " +
+                'Com chaves diferentes, a API responde 401 aos tokens da Lambda. Para substituir o valor do SSM, rode de novo com -Overwrite. ' +
+                'Isso invalida todos os tokens já emitidos, e a Lambda só lê a nova chave em um novo ambiente de execução (cold start ou novo deploy).')
+        }
+        $overwriteFlag = @('--overwrite')
     }
 
     if ($env:JWT_SIGNING_KEY) {
@@ -70,11 +88,16 @@ try {
     # Pelo arquivo, e não pela linha de comando, para a chave não aparecer na lista de processos.
     $valueFile = [IO.Path]::GetTempFileName()
     [IO.File]::WriteAllText($valueFile, $key, (New-Object Text.UTF8Encoding $false))
-    $null = aws @endpoint ssm put-parameter --name $ParameterName --type SecureString `
+    $newVersion = aws @endpoint ssm put-parameter --name $ParameterName --type SecureString @overwriteFlag `
         --description 'Chave HS256 do JWT do cliente, compartilhada entre a Lambda de autenticação e a API' `
         --value "file://$valueFile" --query Version --output text
-    if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar $ParameterName." }
-    Write-Output "Chave criada ($origin)."
+    if ($LASTEXITCODE -ne 0) { throw "Não foi possível gravar $ParameterName." }
+    if ($overwriteFlag) {
+        Write-Output "Chave substituída ($origin), versão $newVersion. Atualize o Jwt__SigningKey da API e publique uma nova versão da Lambda."
+    }
+    else {
+        Write-Output "Chave criada ($origin), versão $newVersion."
+    }
 }
 finally {
     # Remove-Item em vez de SetEnvironmentVariable: no PowerShell 7, $null vira "" e a variável ficaria vazia.
@@ -83,4 +106,6 @@ finally {
         else { Set-Item "env:$name" $previous[$name] }
     }
     if ($valueFile) { Remove-Item $valueFile -ErrorAction SilentlyContinue }
+    $current = $null
+    $key = $null
 }

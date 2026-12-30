@@ -3,6 +3,7 @@
 # A Lambda emite o token com essa chave e a API valida com a mesma (Jwt__SigningKey).
 # Uso: CLOUD_PROVIDER=localstack|aws sh scripts/ensure-signing-key.sh
 # Para adotar uma chave que a API já usa, defina JWT_SIGNING_KEY antes de rodar.
+# Se o parâmetro já existe com outro valor, o script falha; JWT_SIGNING_KEY_OVERWRITE=true substitui.
 # Nenhum valor é impresso.
 set -eu
 
@@ -10,6 +11,7 @@ CLOUD_PROVIDER="${CLOUD_PROVIDER:-localstack}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 PARAMETER_NAME="${JWT_SIGNING_KEY_PARAMETER:-/oficina/jwt/signing-key}"
 LOCALSTACK_ENDPOINT="${LOCALSTACK_ENDPOINT:-http://localhost:4566}"
+OVERWRITE="${JWT_SIGNING_KEY_OVERWRITE:-false}"
 MINIMUM_BYTES=32
 
 fail() { echo "ERRO: $*" >&2; exit 1; }
@@ -40,14 +42,29 @@ byte_count() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 version="$(aws_cli ssm describe-parameters --parameter-filters "Key=Name,Values=$PARAMETER_NAME" \
   --query 'Parameters[0].Version' --output text)" || fail "Não foi possível consultar o SSM."
+overwrite_flag=""
 if [ "$version" != "None" ] && [ -n "$version" ]; then
-  # Já existe: não troca, para não invalidar os tokens nem desalinhar a API. Só confere o tamanho.
   current="$(aws_cli ssm get-parameter --name "$PARAMETER_NAME" --with-decryption \
     --query Parameter.Value --output text)" || fail "Não foi possível ler $PARAMETER_NAME."
-  [ "$(byte_count "$current")" -ge "$MINIMUM_BYTES" ] \
-    || fail "$PARAMETER_NAME existe, mas tem menos de $MINIMUM_BYTES bytes. Troque o valor com cuidado: a API precisa da mesma chave."
-  echo "A chave já existe (versão $version) e não foi alterada."
-  exit 0
+  if [ -z "${JWT_SIGNING_KEY:-}" ]; then
+    # Sem chave informada: não troca, para não invalidar os tokens nem desalinhar a API. Só confere o tamanho.
+    [ "$(byte_count "$current")" -ge "$MINIMUM_BYTES" ] \
+      || fail "$PARAMETER_NAME existe, mas tem menos de $MINIMUM_BYTES bytes. Troque o valor com cuidado: a API precisa da mesma chave."
+    unset current
+    echo "A chave já existe (versão $version). JWT_SIGNING_KEY não foi informada, então nada foi alterado."
+    exit 0
+  fi
+  if [ "$current" = "$JWT_SIGNING_KEY" ]; then
+    unset current
+    echo "A chave do SSM já é a informada (versão $version); nada alterado."
+    exit 0
+  fi
+  unset current
+  [ "$OVERWRITE" = true ] || fail "JWT_SIGNING_KEY é diferente da chave em $PARAMETER_NAME (versão $version), que não foi alterada. \
+Com chaves diferentes, a API responde 401 aos tokens da Lambda. Para substituir o valor do SSM, rode de novo com \
+JWT_SIGNING_KEY_OVERWRITE=true. Isso invalida todos os tokens já emitidos, e a Lambda só lê a nova chave em um novo \
+ambiente de execução (cold start ou novo deploy)."
+  overwrite_flag="--overwrite"
 fi
 
 if [ -n "${JWT_SIGNING_KEY:-}" ]; then
@@ -65,8 +82,13 @@ value_file="$(mktemp)"
 trap 'rm -f "$value_file"' EXIT
 chmod 600 "$value_file"
 printf '%s' "$key" > "$value_file"
-aws_cli ssm put-parameter --name "$PARAMETER_NAME" --type SecureString \
+new_version="$(aws_cli ssm put-parameter --name "$PARAMETER_NAME" --type SecureString $overwrite_flag \
   --description "Chave HS256 do JWT do cliente, compartilhada entre a Lambda de autenticação e a API" \
-  --value "file://$value_file" --query Version --output text >/dev/null \
-  || fail "Não foi possível criar $PARAMETER_NAME."
-echo "Chave criada ($origin)."
+  --value "file://$value_file" --query Version --output text)" \
+  || fail "Não foi possível gravar $PARAMETER_NAME."
+unset key
+if [ -n "$overwrite_flag" ]; then
+  echo "Chave substituída ($origin), versão $new_version. Atualize o Jwt__SigningKey da API e publique uma nova versão da Lambda."
+else
+  echo "Chave criada ($origin), versão $new_version."
+fi

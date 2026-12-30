@@ -25,7 +25,7 @@ src/Oficina.Auth.Domain/          validação do CPF
 tests/Oficina.Auth.Tests/         testes unitários e de integração
 infra/local.example/              modelo do ambiente local (copiado para infra/local/, fora do Git)
 events/auth-cpf.json              evento de exemplo para invocação local
-scripts/                          publicação da imagem no ECR e criação da chave do JWT (PowerShell e sh)
+scripts/                          publicação da imagem no ECR e criação e leitura da chave do JWT (PowerShell e sh)
 Dockerfile                        estágios de build, teste, publicação e imagem do Lambda
 compose.yml                       perfis `rie` e `test`
 .github/workflows/ci.yml          build, testes e validação da imagem
@@ -117,18 +117,32 @@ CLOUD_PROVIDER=aws sh scripts/ensure-signing-key.sh
 ```
 
 - Se o parâmetro não existe, o script gera 48 bytes aleatórios e cria o SecureString.
-- Se já existe, não altera nada, para não invalidar tokens nem desalinhar a API. Só confere se tem pelo menos 32 bytes.
-- Para adotar uma chave que a API já usa, defina `JWT_SIGNING_KEY` antes de rodar.
+- Se já existe e `JWT_SIGNING_KEY` não foi definida, não altera nada, para não invalidar tokens nem desalinhar a API. Só confere se tem pelo menos 32 bytes.
+- Para adotar uma chave que a API já usa, defina `JWT_SIGNING_KEY` antes de rodar. Se o parâmetro já existe com esse valor, nada muda. Se existe com **outro** valor, o script falha sem alterar nada, porque a API responderia `401` aos tokens da Lambda.
+- Para substituir mesmo assim, rode com `-Overwrite` (PowerShell) ou `JWT_SIGNING_KEY_OVERWRITE=true` (sh). Isso cria uma nova versão do parâmetro e invalida todos os tokens já emitidos. A Lambda só lê a nova chave num novo ambiente de execução, então publique uma nova versão dela.
 - Nenhum valor é impresso, e a chave vai para a AWS CLI por arquivo temporário, não pela linha de comando.
 - Usa as mesmas variáveis `CLOUD_PROVIDER`, `AWS_REGION` e `LOCALSTACK_ENDPOINT` do script de publicação. O nome do parâmetro pode ser trocado por `JWT_SIGNING_KEY_PARAMETER` (`-ParameterName` no PowerShell).
 
-Para a API usar a mesma chave, leia o parâmetro na variável que o `k8s/scripts/create-secrets.ps1` da aplicação já aceita, sem exibir o valor:
+Para a API usar a mesma chave, o `get-signing-key` lê o parâmetro do mesmo provedor e preenche `Jwt__SigningKey`, a variável que o `k8s/scripts/create-secrets.ps1` da aplicação já aceita. O valor não é exibido. No modo `localstack`, ele usa o endpoint do LocalStack e as credenciais `test`, então nunca consulta a AWS real. No modo `aws`, recusa rodar se `AWS_ENDPOINT_URL` estiver definida.
+
+Windows, na mesma sessão em que o `create-secrets.ps1` vai rodar:
 
 ```powershell
-$env:Jwt__SigningKey = aws ssm get-parameter --name /oficina/jwt/signing-key --with-decryption --query Parameter.Value --output text
+./scripts/get-signing-key.ps1 -CloudProvider localstack
 ```
 
-Trocar a chave invalida os tokens emitidos. Depois de trocar, atualize o Secret da API e publique uma nova versão da Lambda, porque cada ambiente de execução guarda a chave lida.
+```powershell
+./scripts/get-signing-key.ps1 -CloudProvider aws
+```
+
+Linux ou macOS:
+
+```sh
+eval "$(CLOUD_PROVIDER=localstack sh scripts/get-signing-key.sh --export)"
+eval "$(CLOUD_PROVIDER=aws sh scripts/get-signing-key.sh --export)"
+```
+
+Depois de trocar a chave, atualize o Secret da API com o `get-signing-key` e o `create-secrets.ps1`, e publique uma nova versão da Lambda.
 
 ## Build e testes
 
@@ -200,10 +214,16 @@ O build usa `--provenance=false` e `--sbom=false` porque o Lambda só aceita o m
 
 A imagem `public.ecr.aws/lambda/dotnet:10` já inclui o RIE, que simula a API de invocação do Lambda. O perfil `rie` sobe também um PostgreSQL com clientes fictícios e um LocalStack só com o SSM. Não é preciso ter conta na AWS nem token do LocalStack.
 
-Os dados desse ambiente ficam em `infra/local/`, que não é versionada. Na primeira execução, copie o modelo (no Linux ou macOS, `cp -r infra/local.example infra/local`):
+Os dados desse ambiente ficam em `infra/local/`, que não é versionada. Copie o modelo na primeira execução e sempre que `infra/local.example/` mudar. Desde a LAMBDA-3, ele também publica a chave do JWT; com uma cópia anterior, o LocalStack do perfil não fica saudável. A cópia sobrescreve os dois arquivos:
 
 ```powershell
-Copy-Item -Recurse infra/local.example infra/local
+New-Item -ItemType Directory -Force infra/local | Out-Null; Copy-Item infra/local.example/seed.sql, infra/local.example/put_parameter.py infra/local -Force
+```
+
+No Linux ou macOS:
+
+```sh
+mkdir -p infra/local && cp infra/local.example/seed.sql infra/local.example/put_parameter.py infra/local/
 ```
 
 ```powershell
