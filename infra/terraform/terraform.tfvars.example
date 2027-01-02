@@ -1,0 +1,19 @@
+# Copie para terraform.tfvars (não versionado) e mantenha apenas um dos cenários.
+
+# --- Cenário 1: LocalStack (desenvolvimento e homologação da infraestrutura) ---
+cloud_provider      = "localstack"
+# localstack_endpoint fica de fora de propósito: o padrão já é http://localhost:4566, e um valor aqui venceria o
+# TF_VAR_localstack_endpoint do Terraform pelo container (veja o README). Só informe se o LocalStack estiver em outro endereço.
+# localstack_endpoint = "http://localhost:4566"
+aws_region          = "us-east-1"
+project             = "oficina"
+environment         = "local"
+new_relic_enabled   = false # só tem efeito a partir da LAMBDA-5, que adiciona a extension
+
+# --- Cenário 2: AWS Academy (Learner Lab) ---
+# cloud_provider    = "aws"
+# aws_region        = "us-east-1"
+# project           = "oficina"
+# environment       = "aws"
+# state_bucket      = "oficina-tfstate-<sufixo-da-conta>"   # o mesmo bucket de backend/aws.s3.tfbackend
+# new_relic_enabled = false # só tem efeito a partir da LAMBDA-5, que adiciona a extension

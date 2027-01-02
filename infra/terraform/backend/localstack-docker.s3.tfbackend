@@ -1,0 +1,6 @@
+# Complemento de localstack.s3.tfbackend para o Terraform rodando num container: lá dentro, localhost é o próprio
+# container. Use junto com TF_VAR_localstack_endpoint=http://host.docker.internal:4566 (veja o README).
+# terraform init -backend-config=backend/localstack.s3.tfbackend -backend-config=backend/localstack-docker.s3.tfbackend
+endpoints = {
+  s3 = "http://host.docker.internal:4566"
+}

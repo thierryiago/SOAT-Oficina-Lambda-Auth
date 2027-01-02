@@ -19,3 +19,97 @@ jobs:
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false --target runtime
           --build-arg VERSION=${{ github.sha }} --build-arg VCS_REF=${{ github.sha }}
           -t oficina-auth:ci .
+  # Terraform (LAMBDA-9), no mesmo formato do CI do SOAT-Oficina-Infra-DB. Sem backend e sem credenciais:
+  # o terraform test simula o provider e os states remotos nos dois provedores. O plan real fica no job abaixo.
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.16.4'
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - run: terraform test
+      - run: |
+          terraform -chdir=tests/remote-state-fixture init -backend=false -input=false
+          terraform -chdir=tests/remote-state-fixture validate
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.65.0
+      - run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: tflint --recursive --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl" --format compact
+
+  # Plan e apply reais no LocalStack do runner, sem override_data: prova que o remote_state.tf lê os states
+  # de verdade. A fixture grava numa key própria (fixture/remote-state/), e a raiz aponta para ela pelo root.tfvars.
+  # Só S3, IAM e STS, que a 4.14.0 atende sem LOCALSTACK_AUTH_TOKEN (a mesma versão do compose.yml).
+  terraform-localstack:
+    needs: terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      localstack:
+        image: localstack/localstack:4.14.0
+        ports:
+          - 4566:4566
+        env:
+          SERVICES: s3,iam,sts
+        options: >-
+          --health-cmd "curl -sf http://localhost:4566/_localstack/health"
+          --health-interval 3s --health-timeout 5s --health-retries 40
+    env:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.16.4'
+          terraform_wrapper: false
+      - name: Bucket do state
+        # No ambiente real, quem cria o bucket é o bootstrap do SOAT-Oficina-Infra-K8s (INFRA-8).
+        run: aws --endpoint-url http://localhost:4566 s3 mb s3://oficina-tfstate-local
+      - name: Fixture dos states remotos
+        run: |
+          terraform -chdir=tests/remote-state-fixture init -backend-config=localstack.s3.tfbackend
+          terraform -chdir=tests/remote-state-fixture apply -auto-approve
+      - run: terraform init -backend-config=backend/localstack.s3.tfbackend
+      - name: Plan com os states remotos reais
+        # O GitHub roda o passo com bash -e e pipefail: o exit 2 do -detailed-exitcode (há mudanças, o esperado)
+        # abortaria o passo antes da checagem, então o código é capturado no ||.
+        run: |
+          code=0
+          terraform plan -var-file=tests/remote-state-fixture/root.tfvars -out=tfplan -no-color -detailed-exitcode | tee "$RUNNER_TEMP/plan.txt" || code=${PIPESTATUS[0]}
+          [ "$code" -eq 2 ] || { echo "::error::plan terminou com $code (esperado 2, com mudanças)."; exit 1; }
+          grep -q 'Plan: 4 to add, 0 to change, 0 to destroy' "$RUNNER_TEMP/plan.txt" || { echo "::error::O plan não cria os 4 recursos esperados."; exit 1; }
+          grep -m1 '^Plan:' "$RUNNER_TEMP/plan.txt" >> "$GITHUB_STEP_SUMMARY"
+      - run: terraform apply tfplan
+      - name: Segundo plan sem mudanças
+        run: terraform plan -var-file=tests/remote-state-fixture/root.tfvars -detailed-exitcode -no-color
+      - name: Outputs vindos da fixture
+        run: |
+          set -euo pipefail
+          [ "$(terraform output -raw db_client_security_group_id)" = "sg-fixture000000000000" ]
+          [ "$(terraform output -raw db_connection_string_parameter_name)" = "/oficina/db/connection-string" ]
+          # Sem grep -q num pipe: com pipefail, o grep sair cedo pode quebrar o terraform com SIGPIPE.
+          [[ "$(terraform output -raw lambda_role_arn)" == *:role/oficina-local-auth-lambda ]]
+      - name: Destroy
+        if: always()
+        run: |
+          set -euo pipefail
+          terraform destroy -var-file=tests/remote-state-fixture/root.tfvars -auto-approve
+          terraform -chdir=tests/remote-state-fixture destroy -auto-approve
