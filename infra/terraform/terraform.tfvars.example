@@ -2,7 +2,9 @@
 
 # --- Cenário 1: LocalStack (desenvolvimento e homologação da infraestrutura) ---
 cloud_provider      = "localstack"
-localstack_endpoint = "http://localhost:4566"
+# localstack_endpoint fica de fora de propósito: o padrão já é http://localhost:4566, e um valor aqui venceria o
+# TF_VAR_localstack_endpoint do Terraform pelo container (veja o README). Só informe se o LocalStack estiver em outro endereço.
+# localstack_endpoint = "http://localhost:4566"
 aws_region          = "us-east-1"
 project             = "oficina"
 environment         = "local"

@@ -349,7 +349,7 @@ PowerShell (Windows):
 ```powershell
 function tf { docker run --rm -it -v "${PWD}:/w" -w /w --add-host=host.docker.internal:host-gateway -e TF_VAR_localstack_endpoint=http://host.docker.internal:4566 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN hashicorp/terraform:1.16.4 @args }
 tf init "-backend-config=backend/localstack.s3.tfbackend" "-backend-config=backend/localstack-docker.s3.tfbackend"
-tf plan
+tf plan    # exige os states da rede e do banco no LocalStack; sem eles, use a fixture do teste local abaixo
 ```
 
 No PowerShell, use aspas em todo argumento `-opção=valor` que tenha ponto, como `"-var-file=tests/remote-state-fixture/root.tfvars"`. Sem elas, o PowerShell quebra o argumento no ponto antes de chamar o `docker`.
@@ -359,10 +359,10 @@ sh (Linux, macOS ou Git Bash):
 ```sh
 tf() { docker run --rm -it -v "$PWD:/w" -w /w --add-host=host.docker.internal:host-gateway -e TF_VAR_localstack_endpoint=http://host.docker.internal:4566 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN hashicorp/terraform:1.16.4 "$@"; }
 tf init -backend-config=backend/localstack.s3.tfbackend -backend-config=backend/localstack-docker.s3.tfbackend
-tf plan
+tf plan    # exige os states da rede e do banco no LocalStack; sem eles, use a fixture do teste local abaixo
 ```
 
-No Git Bash, defina `MSYS_NO_PATHCONV=1` antes, para `/w` não virar um caminho do Windows. Nos dois casos, o `tf` vale para os comandos das seções seguintes. Foram testados no Docker Desktop do Windows, no Windows PowerShell 5.1 e no Git Bash: `init` e `plan` contra o LocalStack.
+No Git Bash, defina `MSYS_NO_PATHCONV=1` antes, para `/w` não virar um caminho do Windows. Nos dois casos, o `tf` vale para os comandos das seções seguintes. Em 02/01/2027, a sequência completa do teste local abaixo foi seguida no Docker Desktop do Windows, no Windows PowerShell 5.1 e no Git Bash: LocalStack, bucket, `terraform.tfvars` copiado do exemplo, `init`, `plan` com 4 a criar, `apply` e `destroy`. O log de debug do `plan` mostrou todas as chamadas indo para `host.docker.internal:4566`.
 
 ### Teste local por provedor
 
@@ -385,7 +385,7 @@ terraform test
 - Basta S3, IAM e STS, então o `localstack/localstack:4.14.0` sem token serve.
 
 ```bash
-aws --endpoint-url http://localhost:4566 s3 mb s3://oficina-tfstate-local   # se o bootstrap do Infra-K8s não rodou
+AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1 aws --endpoint-url http://localhost:4566 s3 mb s3://oficina-tfstate-local   # se o bootstrap do Infra-K8s não rodou
 terraform -chdir=tests/remote-state-fixture init -backend-config=localstack.s3.tfbackend
 terraform -chdir=tests/remote-state-fixture apply
 terraform init -backend-config=backend/localstack.s3.tfbackend
@@ -395,7 +395,43 @@ terraform destroy -var-file=tests/remote-state-fixture/root.tfvars
 terraform -chdir=tests/remote-state-fixture destroy
 ```
 
-Pelo container, use o `tf` da seção anterior e acrescente `-backend-config=../../backend/localstack-docker.s3.tfbackend` ao `init` da fixture.
+Pelo container, a mesma sequência fica assim, já com o LocalStack e o `aws` também em containers. Use o `tf` da seção anterior. O `-backend-config=.../localstack-docker.s3.tfbackend` entra nos dois `init`, o da fixture e o da raiz.
+
+PowerShell (Windows):
+
+```powershell
+docker run -d --rm --name oficina-localstack -p 4566:4566 -e SERVICES=s3,iam,sts localstack/localstack:4.14.0
+while (-not (curl.exe -sf http://localhost:4566/_localstack/health)) { Start-Sleep 2 }
+docker run --rm --add-host=host.docker.internal:host-gateway -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli --endpoint-url http://host.docker.internal:4566 s3 mb s3://oficina-tfstate-local
+Copy-Item terraform.tfvars.example terraform.tfvars
+tf -chdir=tests/remote-state-fixture init "-backend-config=localstack.s3.tfbackend" "-backend-config=../../backend/localstack-docker.s3.tfbackend"
+tf -chdir=tests/remote-state-fixture apply
+tf init "-backend-config=backend/localstack.s3.tfbackend" "-backend-config=backend/localstack-docker.s3.tfbackend"
+tf plan "-var-file=tests/remote-state-fixture/root.tfvars"
+tf apply "-var-file=tests/remote-state-fixture/root.tfvars"
+tf destroy "-var-file=tests/remote-state-fixture/root.tfvars"
+tf -chdir=tests/remote-state-fixture destroy
+docker stop oficina-localstack
+```
+
+sh (Linux, macOS ou Git Bash):
+
+```sh
+docker run -d --rm --name oficina-localstack -p 4566:4566 -e SERVICES=s3,iam,sts localstack/localstack:4.14.0
+until curl -sf http://localhost:4566/_localstack/health >/dev/null; do sleep 2; done
+docker run --rm --add-host=host.docker.internal:host-gateway -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli --endpoint-url http://host.docker.internal:4566 s3 mb s3://oficina-tfstate-local
+cp terraform.tfvars.example terraform.tfvars
+tf -chdir=tests/remote-state-fixture init -backend-config=localstack.s3.tfbackend -backend-config=../../backend/localstack-docker.s3.tfbackend
+tf -chdir=tests/remote-state-fixture apply
+tf init -backend-config=backend/localstack.s3.tfbackend -backend-config=backend/localstack-docker.s3.tfbackend
+tf plan -var-file=tests/remote-state-fixture/root.tfvars
+tf apply -var-file=tests/remote-state-fixture/root.tfvars
+tf destroy -var-file=tests/remote-state-fixture/root.tfvars
+tf -chdir=tests/remote-state-fixture destroy
+docker stop oficina-localstack
+```
+
+O `terraform.tfvars.example` não define `localstack_endpoint` de propósito. Um valor no `terraform.tfvars` vence o `TF_VAR_localstack_endpoint`, e o provider e os states remotos passariam a apontar para o `localhost` do container. Se precisar de outro endereço, defina só um dos dois.
 
 **AWS Academy:** o `plan` real precisa do Learner Lab iniciado, das credenciais exportadas, da rede e do banco aplicados e do bucket da INFRA-8. Nessas condições, `terraform plan` com `cloud_provider = "aws"` e o `state_bucket` da conta não cria nenhum recurso (só consulta a `LabRole`) e mostra os outputs vindos dos states reais.
 

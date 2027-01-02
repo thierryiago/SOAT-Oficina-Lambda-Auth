@@ -89,10 +89,11 @@ jobs:
           terraform -chdir=tests/remote-state-fixture apply -auto-approve
       - run: terraform init -backend-config=backend/localstack.s3.tfbackend
       - name: Plan com os states remotos reais
+        # O GitHub roda o passo com bash -e e pipefail: o exit 2 do -detailed-exitcode (há mudanças, o esperado)
+        # abortaria o passo antes da checagem, então o código é capturado no ||.
         run: |
-          set -uo pipefail
-          terraform plan -var-file=tests/remote-state-fixture/root.tfvars -out=tfplan -no-color -detailed-exitcode | tee "$RUNNER_TEMP/plan.txt"
-          code=${PIPESTATUS[0]}
+          code=0
+          terraform plan -var-file=tests/remote-state-fixture/root.tfvars -out=tfplan -no-color -detailed-exitcode | tee "$RUNNER_TEMP/plan.txt" || code=${PIPESTATUS[0]}
           [ "$code" -eq 2 ] || { echo "::error::plan terminou com $code (esperado 2, com mudanças)."; exit 1; }
           grep -q 'Plan: 4 to add, 0 to change, 0 to destroy' "$RUNNER_TEMP/plan.txt" || { echo "::error::O plan não cria os 4 recursos esperados."; exit 1; }
           grep -m1 '^Plan:' "$RUNNER_TEMP/plan.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -104,7 +105,8 @@ jobs:
           set -euo pipefail
           [ "$(terraform output -raw db_client_security_group_id)" = "sg-fixture000000000000" ]
           [ "$(terraform output -raw db_connection_string_parameter_name)" = "/oficina/db/connection-string" ]
-          terraform output -raw lambda_role_arn | grep -q ':role/oficina-local-auth-lambda$'
+          # Sem grep -q num pipe: com pipefail, o grep sair cedo pode quebrar o terraform com SIGPIPE.
+          [[ "$(terraform output -raw lambda_role_arn)" == *:role/oficina-local-auth-lambda ]]
       - name: Destroy
         if: always()
         run: |
