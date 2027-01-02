@@ -7,3 +7,5 @@ artifacts
 TestResults
 .env
 .idea
+**/.terraform
+**/.terraform-*

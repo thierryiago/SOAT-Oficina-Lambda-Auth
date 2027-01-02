@@ -19,3 +19,31 @@ jobs:
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false --target runtime
           --build-arg VERSION=${{ github.sha }} --build-arg VCS_REF=${{ github.sha }}
           -t oficina-auth:ci .
+  # Terraform (LAMBDA-9), no mesmo formato do CI do SOAT-Oficina-Infra-DB. Sem backend e sem credenciais:
+  # o terraform test simula o provider e os states remotos nos dois provedores.
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.16.4'
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - run: terraform test
+      - run: |
+          terraform -chdir=tests/remote-state-fixture init -backend=false -input=false
+          terraform -chdir=tests/remote-state-fixture validate
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.65.0
+      - run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: tflint --recursive --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl" --format compact
