@@ -34,9 +34,16 @@ variable "environment" {
 }
 
 variable "state_bucket" {
-  description = "Bucket dos states remotos do SOAT-Oficina-Infra-K8s e do SOAT-Oficina-Infra-DB (o mesmo deste backend)"
+  description = "Bucket dos states remotos do SOAT-Oficina-Infra-K8s e do SOAT-Oficina-Infra-DB (o mesmo deste backend). Na AWS Academy, oficina-tfstate-<sufixo-da-conta>"
   type        = string
   default     = "oficina-tfstate-local"
+
+  # O padrão só existe no LocalStack. Sem esta validação, esquecer o bucket na AWS resulta num erro de acesso
+  # ao S3 que não diz qual variável faltou.
+  validation {
+    condition     = !(var.cloud_provider == "aws" && var.state_bucket == "oficina-tfstate-local")
+    error_message = "Com cloud_provider = \"aws\", informe state_bucket com o bucket do bootstrap do SOAT-Oficina-Infra-K8s na AWS Academy (oficina-tfstate-<sufixo-da-conta>), o mesmo de backend/aws.s3.tfbackend."
+  }
 }
 
 variable "network_state_key" {

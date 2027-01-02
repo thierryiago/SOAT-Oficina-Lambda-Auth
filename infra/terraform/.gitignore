@@ -10,4 +10,3 @@ crash.log
 terraform.tfvars
 *.auto.tfvars
 backend/aws.s3.tfbackend
-.terraform-*/

@@ -51,6 +51,7 @@ override_data {
 variables {
   cloud_provider = "aws"
   environment    = "aws"
+  state_bucket   = "oficina-tfstate-123456789012"
 }
 
 run "usa_a_labrole_sem_criar_roles" {
@@ -85,4 +86,14 @@ run "rejeita_provedor_invalido" {
   }
 
   expect_failures = [var.cloud_provider]
+}
+
+run "exige_o_bucket_do_state_na_aws" {
+  command = plan
+
+  variables {
+    state_bucket = "oficina-tfstate-local"
+  }
+
+  expect_failures = [var.state_bucket]
 }

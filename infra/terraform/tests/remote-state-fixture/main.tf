@@ -1,9 +1,11 @@
 # Fixture dos states remotos: substitui o SOAT-Oficina-Infra-K8s e o SOAT-Oficina-Infra-DB em testes isolados
-# desta Lambda. Só grava outputs (sem recursos), com os mesmos nomes do contrato daqueles repositórios.
-# Aplicada duas vezes, uma em cada key. Nunca use num ambiente com a rede ou o banco reais: gravaria nas mesmas keys.
+# desta Lambda. Só grava outputs (sem recursos), com os nomes do contrato daqueles repositórios, num único state.
 #
-# TF_DATA_DIR=.terraform-network terraform init -backend-config=../../backend/localstack.s3.tfbackend -backend-config="key=infra-k8s/terraform.tfstate"
-# TF_DATA_DIR=.terraform-db      terraform init -backend-config=../../backend/localstack.s3.tfbackend -backend-config="key=infra-db/terraform.tfstate"
+# A key é própria, fixture/remote-state/terraform.tfstate (em localstack.s3.tfbackend, ao lado deste arquivo),
+# então a fixture nunca sobrescreve os states reais infra-k8s/ e infra-db/. A raiz lê essa key com
+# -var-file=tests/remote-state-fixture/root.tfvars.
+#
+# terraform init -backend-config=localstack.s3.tfbackend && terraform apply
 
 terraform {
   required_version = ">= 1.10"

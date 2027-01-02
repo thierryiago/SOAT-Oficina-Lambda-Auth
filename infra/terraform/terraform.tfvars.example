@@ -6,7 +6,7 @@ localstack_endpoint = "http://localhost:4566"
 aws_region          = "us-east-1"
 project             = "oficina"
 environment         = "local"
-new_relic_enabled   = false
+new_relic_enabled   = false # só tem efeito a partir da LAMBDA-5, que adiciona a extension
 
 # --- Cenário 2: AWS Academy (Learner Lab) ---
 # cloud_provider    = "aws"
@@ -14,4 +14,4 @@ new_relic_enabled   = false
 # project           = "oficina"
 # environment       = "aws"
 # state_bucket      = "oficina-tfstate-<sufixo-da-conta>"   # o mesmo bucket de backend/aws.s3.tfbackend
-# new_relic_enabled = true
+# new_relic_enabled = false # só tem efeito a partir da LAMBDA-5, que adiciona a extension

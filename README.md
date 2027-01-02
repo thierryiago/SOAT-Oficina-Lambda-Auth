@@ -263,7 +263,9 @@ Para usar outra porta, copie `.env.example` para `.env` e altere `RIE_PORT`.
 
 ## Infraestrutura (Terraform)
 
-O Terraform da function fica em `infra/terraform/`, para não se misturar com a solution .NET. Ele segue o padrão `cloud_provider` (ORG-3) do SOAT-Oficina-Infra-DB e do SOAT-Oficina-Infra-K8s: mesmos nomes de variáveis, backend parcial em `backend/`, tags `Project` e `Environment`, e o `.terraform.lock.hcl` versionado com hashes para Linux, Windows e macOS.
+O Terraform da function fica em `infra/terraform/`, para não se misturar com a solution .NET. Ele segue o padrão `cloud_provider` (ORG-3) do SOAT-Oficina-Infra-DB e do SOAT-Oficina-Infra-K8s: `cloud_provider`, `localstack_endpoint`, `aws_region`, `project` e `environment` com os mesmos nomes e validações, backend parcial em `backend/`, tags `Project` e `Environment`, e o `.terraform.lock.hcl` versionado com hashes para Linux, Windows e macOS.
+
+A exceção é o bucket dos states remotos. No Infra-DB ele se chama `network_state_bucket`, porque lá só se lê o state da rede. Aqui se leem dois states do mesmo bucket (rede e banco), então a variável é `state_bucket`. Na AWS ela é obrigatória: com `cloud_provider = "aws"`, o padrão `oficina-tfstate-local` é recusado na validação, com uma mensagem que diz qual bucket informar.
 
 Por enquanto (LAMBDA-9) ele cria só a base: o provider por provedor, a leitura dos states da rede e do banco e a role da function. A function, o alias e a rota no API Gateway entram na [LAMBDA-4](https://github.com/thierryiago/SOAT-Oficina-Lambda-Auth/issues/4).
 
@@ -272,9 +274,24 @@ Por enquanto (LAMBDA-9) ele cria só a base: o provider por provedor, a leitura 
 | `localstack` | `test`/`test` | `localstack_endpoint` para `apigatewayv2`, `ec2`, `ecr`, `iam`, `lambda`, `logs`, `s3`, `ssm` e `sts` | Criada pelo Terraform, com `AWSLambdaBasicExecutionRole`, `AWSLambdaVPCAccessExecutionRole` e `ssm:GetParameter` só nos dois parâmetros |
 | `aws` | Learner Lab, das variáveis `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e `AWS_SESSION_TOKEN` | Nenhum customizado | `LabRole`, porque o Learner Lab não permite criar roles |
 
-A `new_relic_enabled` (padrão `false`) é a chave da extension do New Relic usada pela [LAMBDA-5](https://github.com/thierryiago/SOAT-Oficina-Lambda-Auth/issues/5). Desligada, o deploy no LocalStack não depende da license key.
+A `new_relic_enabled` (padrão `false`) é a chave da extension do New Relic. Por enquanto só existe a variável e o output: nada a consome até a [LAMBDA-4](https://github.com/thierryiago/SOAT-Oficina-Lambda-Auth/issues/4) e a [LAMBDA-5](https://github.com/thierryiago/SOAT-Oficina-Lambda-Auth/issues/5), então o desligamento só pode ser verificado a partir delas.
 
-O código é o mesmo nos dois provedores: a **mesma imagem** roda no LocalStack e na AWS sem recompilar. Não há endpoint fixo; o SDK usa a cadeia padrão de credenciais e o `AWS_ENDPOINT_URL` que o LocalStack injeta nas functions, o que foi validado nas issues 2 e 3.
+O código é o mesmo nos dois provedores: a **mesma imagem** roda no LocalStack e na AWS sem recompilar. Não há endpoint fixo. O SDK usa a cadeia padrão de credenciais e, se existir, o `AWS_ENDPOINT_URL`. A imagem não define essa variável.
+
+Validado em 02/01/2027 numa function criada no LocalStack Pro a partir da imagem desta branch, sem `AWS_ENDPOINT_URL` na configuração:
+- As variáveis da function eram só `DB_CONNECTION_STRING_PARAMETER` e `JWT_SIGNING_KEY_PARAMETER`.
+- O container que o LocalStack criou para ela tinha `AWS_ENDPOINT_URL=http://172.17.0.2:4566`, injetado por ele.
+- A invocação com `events/auth-cpf.json` leu os dois parâmetros do SSM e respondeu `200` com o token.
+
+Na AWS a variável não existe, e o SDK usa os endpoints públicos. O RIE do `compose.yml` não vale como prova, porque lá a variável é definida à mão.
+
+Para reproduzir:
+1. Publique a imagem no ECR do LocalStack.
+2. Crie os dois parâmetros.
+3. Crie a function com `--package-type Image` e só aquelas duas variáveis.
+4. Invoque e confira com `docker inspect` no container `localstack-aws-lambda-*`.
+
+O deploy pelo Terraform fica na LAMBDA-4.
 
 ### Ordem de aplicação
 
@@ -283,6 +300,8 @@ O código é o mesmo nos dois provedores: a **mesma imagem** roda no LocalStack 
 3. `scripts/ensure-signing-key` deste repositório: parâmetro `/oficina/jwt/signing-key`.
 4. Este Terraform.
 5. Deploy da aplicação, com o mesmo `Jwt__SigningKey`.
+
+O caminho `aws` depende do bucket criado pelo bootstrap da [INFRA-8](https://github.com/thierryiago/SOAT-Oficina-Infra-K8s/issues/8), que ainda não está na develop do Infra-K8s. Até lá, ele só é verificado pelo `terraform test`.
 
 ### Contrato consumido
 
@@ -297,7 +316,7 @@ Os outputs deste state (`lambda_role_arn`, `private_subnet_ids`, `db_client_secu
 
 ### Como usar
 
-Os comandos rodam dentro de `infra/terraform/`. Sem Terraform instalado, use o container `hashicorp/terraform:1.16.4` montando a pasta.
+Os comandos rodam dentro de `infra/terraform/`, com o Terraform instalado ou pelo container `hashicorp/terraform:1.16.4`.
 
 ```bash
 cp terraform.tfvars.example terraform.tfvars        # escolha um dos cenários
@@ -317,32 +336,68 @@ terraform destroy
 
 O state fica na key `lambda-auth/terraform.tfstate`, com `use_lockfile = true`. `terraform.tfvars` e `backend/aws.s3.tfbackend` não são versionados.
 
+#### Terraform pelo container
+
+Dentro do container, `localhost` é o próprio container, e não o LocalStack. Por isso:
+- o `localstack_endpoint` vai por `TF_VAR_localstack_endpoint`;
+- o `init` recebe também `backend/localstack-docker.s3.tfbackend`, que troca só o endpoint do S3 do backend.
+
+No caminho `aws`, as credenciais do Learner Lab passam do shell para o container pelo nome, sem o valor na linha de comando. O `TF_VAR_localstack_endpoint` é ignorado.
+
+PowerShell (Windows):
+
+```powershell
+function tf { docker run --rm -it -v "${PWD}:/w" -w /w --add-host=host.docker.internal:host-gateway -e TF_VAR_localstack_endpoint=http://host.docker.internal:4566 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN hashicorp/terraform:1.16.4 @args }
+tf init "-backend-config=backend/localstack.s3.tfbackend" "-backend-config=backend/localstack-docker.s3.tfbackend"
+tf plan
+```
+
+No PowerShell, use aspas em todo argumento `-opção=valor` que tenha ponto, como `"-var-file=tests/remote-state-fixture/root.tfvars"`. Sem elas, o PowerShell quebra o argumento no ponto antes de chamar o `docker`.
+
+sh (Linux, macOS ou Git Bash):
+
+```sh
+tf() { docker run --rm -it -v "$PWD:/w" -w /w --add-host=host.docker.internal:host-gateway -e TF_VAR_localstack_endpoint=http://host.docker.internal:4566 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN hashicorp/terraform:1.16.4 "$@"; }
+tf init -backend-config=backend/localstack.s3.tfbackend -backend-config=backend/localstack-docker.s3.tfbackend
+tf plan
+```
+
+No Git Bash, defina `MSYS_NO_PATHCONV=1` antes, para `/w` não virar um caminho do Windows. Nos dois casos, o `tf` vale para os comandos das seções seguintes. Foram testados no Docker Desktop do Windows, no Windows PowerShell 5.1 e no Git Bash: `init` e `plan` contra o LocalStack.
+
 ### Teste local por provedor
 
-**Sem nuvem nenhuma** (o mesmo que o CI roda): `terraform test` simula o provider e os states remotos e verifica os dois ramos. Com `aws`, nenhuma role é criada e a function usa a `LabRole`; com `localstack`, a role é criada com as policies e a leitura restrita aos dois parâmetros. Também confere que um provedor inválido é recusado.
+**Sem nuvem nenhuma:** `terraform test` simula o provider e os states remotos e verifica os dois ramos. É o mesmo teste do job `terraform` do CI.
+- Com `aws`: nenhuma role é criada, a function usa a `LabRole` e o `state_bucket` é obrigatório.
+- Com `localstack`: a role é criada com as policies e a leitura fica restrita aos dois parâmetros.
+- Um provedor inválido é recusado.
+
+Como os states são simulados, um erro no `remote_state.tf` passaria por ele. Isso fica para o teste seguinte.
 
 ```bash
 terraform init -backend=false
 terraform test
 ```
 
-**LocalStack, sem a rede e o banco reais:** a fixture `tests/remote-state-fixture/` grava nas keys `infra-k8s` e `infra-db` só os outputs do contrato, com IDs fictícios. Não use num LocalStack com a rede ou o banco aplicados, porque ela sobrescreveria esses states.
+**LocalStack, com os states lidos de verdade:** é o que o job `terraform-localstack` do CI roda.
+- A fixture `tests/remote-state-fixture/` grava só os outputs do contrato, com IDs fictícios.
+- Ela usa a própria key, `fixture/remote-state/terraform.tfstate`, então nunca toca os states reais `infra-k8s/` e `infra-db/`.
+- O `root.tfvars` aponta a raiz para ela.
+- Basta S3, IAM e STS, então o `localstack/localstack:4.14.0` sem token serve.
 
 ```bash
 aws --endpoint-url http://localhost:4566 s3 mb s3://oficina-tfstate-local   # se o bootstrap do Infra-K8s não rodou
-cd tests/remote-state-fixture
-TF_DATA_DIR=.terraform-network terraform init -backend-config=../../backend/localstack.s3.tfbackend -backend-config="key=infra-k8s/terraform.tfstate"
-TF_DATA_DIR=.terraform-network terraform apply
-TF_DATA_DIR=.terraform-db terraform init -backend-config=../../backend/localstack.s3.tfbackend -backend-config="key=infra-db/terraform.tfstate"
-TF_DATA_DIR=.terraform-db terraform apply
-cd ../..
+terraform -chdir=tests/remote-state-fixture init -backend-config=localstack.s3.tfbackend
+terraform -chdir=tests/remote-state-fixture apply
 terraform init -backend-config=backend/localstack.s3.tfbackend
-terraform plan        # 4 a criar: a role, as duas policies gerenciadas e a policy do SSM
-terraform apply
-terraform destroy     # depois, o destroy da fixture com os mesmos TF_DATA_DIR
+terraform plan -var-file=tests/remote-state-fixture/root.tfvars      # 4 a criar: a role, as duas policies gerenciadas e a policy do SSM
+terraform apply -var-file=tests/remote-state-fixture/root.tfvars
+terraform destroy -var-file=tests/remote-state-fixture/root.tfvars
+terraform -chdir=tests/remote-state-fixture destroy
 ```
 
-**AWS Academy:** com o Learner Lab iniciado, as credenciais exportadas e a rede e o banco aplicados, `terraform plan` com `cloud_provider = "aws"` não cria nenhum recurso (só consulta a `LabRole`) e mostra os outputs vindos dos states reais.
+Pelo container, use o `tf` da seção anterior e acrescente `-backend-config=../../backend/localstack-docker.s3.tfbackend` ao `init` da fixture.
+
+**AWS Academy:** o `plan` real precisa do Learner Lab iniciado, das credenciais exportadas, da rede e do banco aplicados e do bucket da INFRA-8. Nessas condições, `terraform plan` com `cloud_provider = "aws"` e o `state_bucket` da conta não cria nenhum recurso (só consulta a `LabRole`) e mostra os outputs vindos dos states reais.
 
 ## Próximas issues
 
